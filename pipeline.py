@@ -43,10 +43,16 @@ def _normalize_polygon(polygon_coordinates: Sequence[Any]) -> list[tuple[float, 
     return pts
 
 
-def _polygon_area_sqm(polygon_coordinates: Sequence[Any]) -> float:
+def _polygon_area_sqm(
+    polygon_coordinates: Sequence[Any],
+    coord_order: str = "lat_lon",
+) -> float:
     pts = _normalize_polygon(polygon_coordinates)
     if len(pts) < 3:
         return 0.0
+
+    if coord_order == "lng_lat":
+        pts = [(lat, lon) for lon, lat in pts]
 
     is_lat_lon = (
         all(-90.0 <= a <= 90.0 and -180.0 <= b <= 180.0 for a, b in pts)
@@ -56,9 +62,13 @@ def _polygon_area_sqm(polygon_coordinates: Sequence[Any]) -> float:
 
     if is_lat_lon:
         lat0 = sum(lat for lat, _ in pts) / len(pts)
+        lon0 = sum(lon for _, lon in pts) / len(pts)
         m_per_deg_lat = 111_320.0
         m_per_deg_lon = 111_320.0 * math.cos(math.radians(lat0))
-        projected = [(lon * m_per_deg_lon, lat * m_per_deg_lat) for lat, lon in pts]
+        projected = [
+            ((lon - lon0) * m_per_deg_lon, (lat - lat0) * m_per_deg_lat)
+            for lat, lon in pts
+        ]
     else:
         projected = pts
 
@@ -76,6 +86,7 @@ def calculate_roof_capacity(
     panel_wattage,
     panel_area,
     usable_area_factor=0.80,
+    coord_order: str = "lat_lon",
 ) -> dict[str, Any]:
     """
     Input:
@@ -83,6 +94,7 @@ def calculate_roof_capacity(
         panel_wattage: Panel rating in watts
         panel_area: Panel dimensions in square metres
         usable_area_factor: Estimated usable roof proportion
+        coord_order: 'lat_lon' (default) or 'lng_lat' for geographic polygons
 
     Output:
         {
@@ -92,7 +104,7 @@ def calculate_roof_capacity(
             "maximum_capacity_kw": ...
         }
     """
-    roof_area_sqm = _polygon_area_sqm(polygon_coordinates)
+    roof_area_sqm = _polygon_area_sqm(polygon_coordinates, coord_order=coord_order)
     usable_area_sqm = roof_area_sqm * float(usable_area_factor)
     safe_panel_area = max(float(panel_area), 1e-6)
 
@@ -227,8 +239,19 @@ def build_quote(
     }
 
 
-def rates_to_excel_bytes(rates_df: pd.DataFrame) -> bytes:
+def rates_to_excel_bytes(rates_df: pd.DataFrame) -> tuple[bytes, str, str]:
     buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        rates_df.to_excel(writer, index=False, sheet_name="Market_Rates")
-    return buf.getvalue()
+    try:
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            rates_df.to_excel(writer, index=False, sheet_name="Market_Rates")
+        return (
+            buf.getvalue(),
+            "solar_market_rates_2026.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    except ModuleNotFoundError:
+        return (
+            rates_df.to_csv(index=False).encode("utf-8"),
+            "solar_market_rates_2026.csv",
+            "text/csv",
+        )
